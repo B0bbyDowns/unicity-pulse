@@ -57,6 +57,19 @@
   .oneliner{font-size:14px;color:var(--muted);margin:16px 2px 4px;line-height:1.5}
   .oneliner b{color:var(--fg);font-weight:600}
 
+  .growth-h{font-family:var(--disp);font-size:13px;font-weight:600;letter-spacing:.02em;margin:22px 0 10px;text-transform:uppercase}
+  .growth-h .hint{font-family:var(--body);font-weight:400;text-transform:none;color:var(--faint);font-size:12px;margin-left:8px;letter-spacing:0}
+  .growth{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+  .gtile{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+  .gtile .gl{font-family:var(--mono);font-size:11px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase;margin-bottom:8px}
+  .gtile .gv{font-family:var(--disp);font-weight:600;font-size:22px;letter-spacing:-.02em;line-height:1.15;color:var(--fg)}
+  .gtile .gv.up{color:var(--live)} .gtile .gv.na{color:var(--faint)}
+  .gtile .gp{font-family:var(--mono);font-size:12px;color:var(--muted);margin-top:6px}
+  .gtile .gn{font-family:var(--mono);font-size:10.5px;color:var(--faint);margin-top:4px}
+  .pace{font-size:13px;color:var(--muted);margin:12px 2px 0;line-height:1.5}
+  .pace b{color:var(--fg);font-weight:600}
+  .pace .fine{display:block;color:var(--faint);font-size:12px;margin-top:2px}
+
   .adv-divider{display:flex;align-items:center;gap:10px;margin:26px 0 4px;
     color:var(--muted);font-family:var(--mono);font-size:12px;
     letter-spacing:.08em;text-transform:uppercase;padding:8px 0}
@@ -142,6 +155,10 @@
 
   <p class="oneliner" id="oneliner"></p>
 
+  <div class="growth-h">Growth <span class="hint">new commitments added, and % change of the all-time total</span></div>
+  <div class="growth" id="growth"></div>
+  <p class="pace" id="pace"></p>
+
   <!-- ADVANCED -->
   <div class="adv-divider">Advanced <span class="rule"></span></div>
 
@@ -226,7 +243,9 @@
     });
 
     var bps = blocksPerSec(d.history, order);        // network block rate
-    var cps = commitmentsPerSec(d.history);          // commitments/sec from genesis-total deltas
+    var series = totalsSeries();                     // stored samples + live point
+    var cps = commitmentsPerSec(series);             // commitments/sec from genesis-total deltas
+    renderGrowth(series);
 
     // card 1 — alive
     var alive = ok > 0;
@@ -302,28 +321,91 @@
     if(!history || history.length < 2) return { rate:0 };
     var b = history[history.length-1], a = history[history.length-2];
     var dt = (b.t - a.t)/1000; if(dt<=0) return { rate:0 };
-    var sum = 0, any=false;
+    var sum = 0, n = 0;
     order.forEach(function(s){
-      if(Array.isArray(b[s]) && Array.isArray(a[s])){ var d=b[s][0]-a[s][0]; if(d>=0){ sum+=d; any=true; } }
+      if(Array.isArray(b[s]) && Array.isArray(a[s])){ var d=b[s][0]-a[s][0]; if(d>=0){ sum+=d; n++; } }
     });
-    return { rate: any ? sum/dt : 0 };
+    // blocks/sec PER SHARD (each shard makes its own blocks), so 1/rate is the block time
+    return { rate: n ? sum/n/dt : 0 };
   }
 
-  // commitments/sec from the genesis-total delta across the last two points that have a total
-  function commitmentsPerSec(history){
-    if(!history) return null;
-    var b=null, a=null;
-    for(var i=history.length-1;i>=0;i--){ if(history[i] && isFinite(history[i].total)){ if(!b) b=history[i]; else { a=history[i]; break; } } }
-    if(!b||!a) return null;
-    var dt=(b.t-a.t)/1000; if(dt<=0) return null;
-    var dC=b.total-a.total; return dC>=0 ? dC/dt : null;
+  // [[t, total], ...] ascending: every stored sample that has a total, plus the live reading as "now".
+  function totalsSeries(){
+    var h = (STATE.data && STATE.data.history) || [];
+    var pts = h.filter(function(r){ return r && isFinite(r.t) && isFinite(r.total); }).map(function(r){ return [r.t, r.total]; });
+    var live = STATE.live && STATE.live.commitmentsTotal;
+    if(live!=null && isFinite(live)){
+      var last = pts.length ? pts[pts.length-1] : null;
+      if(!last || (Date.now() > last[0] && live >= last[1])) pts.push([Date.now(), live]);
+    }
+    return pts;
+  }
+
+  // Total at time t, linearly interpolated between the samples either side. null if t is before our first sample.
+  function totalAt(pts, t){
+    if(!pts.length || t < pts[0][0]) return null;
+    for(var i=pts.length-1;i>=0;i--){
+      if(pts[i][0] <= t){
+        if(i===pts.length-1) return pts[i][1];
+        var a=pts[i], b=pts[i+1], f=(t-a[0])/Math.max(1,(b[0]-a[0]));
+        return a[1] + (b[1]-a[1])*f;
+      }
+    }
+    return null;
+  }
+
+  // commitments/sec between the newest point and the newest point at least 15 min older (avoids noisy tiny gaps)
+  function commitmentsPerSec(pts){
+    if(!pts || pts.length<2) return null;
+    var b=pts[pts.length-1], a=null;
+    for(var i=pts.length-2;i>=0;i--){ if(b[0]-pts[i][0] >= 15*60*1000){ a=pts[i]; break; } }
+    if(!a) return null;
+    var dt=(b[0]-a[0])/1000, dC=b[1]-a[1];
+    return (dt>0 && dC>=0) ? dC/dt : null;
+  }
+
+  function compact(n){ return n>=10000 ? (n/1000).toFixed(n>=100000?0:1)+"k" : fmt(Math.round(n)); }
+  function span(ms){ var h=ms/3600000; return h<48 ? Math.round(h)+"h" : (h/24).toFixed(h<240?1:0)+"d"; }
+
+  // 24h / 7d / 30d: commitments added, % growth of the all-time total, and the pace vs the window before.
+  function renderGrowth(pts){
+    var wins = [["Last 24h",24*3600000],["Last 7 days",7*24*3600000],["Last 30 days",30*24*3600000]];
+    var box = $("growth"), pace = $("pace");
+    if(!pts || pts.length<2){
+      box.innerHTML = wins.map(function(w){ return '<div class="gtile"><div class="gl">'+w[0]+'</div><div class="gv na">—</div><div class="gn">collecting data</div></div>'; }).join("");
+      pace.innerHTML = ""; return;
+    }
+    var now = pts[pts.length-1][0], cur = pts[pts.length-1][1], first = pts[0];
+    box.innerHTML = wins.map(function(w){
+      var base = totalAt(pts, now-w[1]), partial = false, baseT = now-w[1];
+      if(base===null){ base = first[1]; baseT = first[0]; partial = true; }
+      var added = cur-base, pct = base>0 ? (added/base*100) : null, win = now-baseT;
+      if(win < 30*60*1000) return '<div class="gtile"><div class="gl">'+w[0]+'</div><div class="gv na">—</div><div class="gn">collecting data</div></div>';
+      return '<div class="gtile"><div class="gl">'+w[0]+'</div>'
+        +'<div class="gv up">+'+fmt(Math.round(added))+'</div>'
+        +'<div class="gp">'+(pct==null?"":(pct>=0?"+":"")+(pct>=1000?Math.round(pct).toLocaleString("en-US"):pct.toFixed(pct>=100?0:1))+"% of total")+'</div>'
+        +(partial?'<div class="gn">only '+span(win)+' of history so far</div>':'')
+        +'</div>';
+    }).join("");
+
+    // pace: this 24h vs the 24h before it (needs ~48h of history)
+    var d1=24*3600000, b0=totalAt(pts, now-2*d1), b1=totalAt(pts, now-d1);
+    if(b0!==null && b1!==null){
+      var r0=(b1-b0)/d1*1000, r1=(cur-b1)/d1*1000; // per second
+      var ch = r0>0 ? ((r1-r0)/r0*100) : null;
+      pace.innerHTML = 'Daily pace: <b>'+compact(cur-b1)+'/day</b> now vs <b>'+compact(b1-b0)+'/day</b> the day before'
+        + (ch==null?"":' (<b>'+(ch>=0?"+":"")+ch.toFixed(0)+'%</b>)')
+        + '<span class="fine">The % of total shrinks on its own as the total grows. This pace line is the real trend: is the daily number going up?</span>';
+    } else {
+      pace.innerHTML = '<span class="fine">Daily pace vs the day before appears once there is ~48h of history. The % of total shrinks on its own as the total grows, so the pace is the real trend to watch.</span>';
+    }
   }
 
   // ---- chart ----
   function drawChart(history, order){
     var svg = $("chart");
     while(svg.firstChild) svg.removeChild(svg.firstChild);
-    var totals = (history||[]).filter(function(r){ return r && isFinite(r.total); }).map(function(r){ return [r.t, r.total]; });
+    var totals = totalsSeries();
     if(totals.length >= 2){ drawTotals(svg, totals); return; }
     // fallback while no genesis totals are banked yet: blocks produced since start
     drawHeights(svg, history, order);
@@ -350,8 +432,13 @@
     var area=pts.map(function(p,i){ return (i?"L":"M")+x(p[0]).toFixed(1)+" "+y(p[1]).toFixed(1); }).join(" ");
     g+='<path d="'+area+" L"+x(t1).toFixed(1)+" "+y(yMin).toFixed(1)+" L"+x(t0).toFixed(1)+" "+y(yMin).toFixed(1)+' Z" fill="'+SHARD_COLORS["00"]+'" opacity="0.08"/>';
     g+='<path d="'+area+'" fill="none" stroke="'+SHARD_COLORS["00"]+'" stroke-width="2" stroke-linejoin="round"/>';
+    if(pts.length<=80) pts.forEach(function(p,i){
+      var isLast=(i===pts.length-1);
+      g+='<circle cx="'+x(p[0]).toFixed(1)+'" cy="'+y(p[1]).toFixed(1)+'" r="'+(isLast?4:2.6)+'" fill="'+(isLast?'var(--live)':SHARD_COLORS["00"])+'"/>';
+    });
     svg.innerHTML=g;
-    $("legend").innerHTML = '<span><i style="background:'+SHARD_COLORS["00"]+'"></i>commitments since genesis</span>';
+    $("legend").innerHTML = '<span><i style="background:'+SHARD_COLORS["00"]+'"></i>commitments since genesis</span>'
+      + (STATE.live && STATE.live.commitmentsTotal!=null ? '<span><i style="background:var(--live)"></i>live now</span>' : '');
     $("chartRange").textContent = fmt(pts.length)+" samples · "+dateLbl(t0)+" → "+dateLbl(t1);
   }
 
