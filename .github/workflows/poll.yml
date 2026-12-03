@@ -2,11 +2,15 @@ name: poll-gateway
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
-  workflow_dispatch: {}
+    # Every 30 minutes, but NOT on :00/:30. Those minutes are the most congested on
+    # GitHub's scheduler, and quiet repos get delayed or skipped there. GitHub's
+    # scheduler is best-effort either way: that is fine because the commitments total
+    # is cumulative, so a late or missed run only makes the chart coarser, never wrong.
+    - cron: '11,41 * * * *'
+  workflow_dispatch: {} # lets you trigger a run by hand from the Actions tab
 
 permissions:
-  contents: write
+  contents: write # needed to commit the updated data.json
 
 concurrency:
   group: poll
